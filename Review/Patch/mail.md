@@ -1,6 +1,6 @@
 Hi Andrew,
 
-I have reviewed your patch, and I found it useful and very interesting!
+I have reviewed your v2 patchset (Message-ID: 9f316d3d-de1e-4f05-8653-19acd69126a5@gmail.com), and I found it useful and very interesting!
 
 The configuration I used for the review:
 - Current master: 63ff11a408febbc7c8a835bddbb2af2d07cac8f0
