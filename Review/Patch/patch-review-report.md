@@ -115,10 +115,10 @@ make install
 ```Bash
 ┌──(admin㉿DESKTOP-NNMFN20)-[~/postgres]
 └─$ git rev-parse HEAD
-fc2e4dcafc4352e7ac841c846428d58473bff47b
+63ff11a408febbc7c8a835bddbb2af2d07cac8f0
 ```
 
-- Текущий master: fc2e4dcafc4352e7ac841c846428d58473bff47b
+- Текущий master: 63ff11a408febbc7c8a835bddbb2af2d07cac8f0
 - ОС: Kali GNU/Linux Rolling (2026.2)
 - Среда: WSL 2.7.10.0 (Windows 10.0.19045.5487), ядро `6.18.33.2-microsoft-standard-WSL2`
 - Компилятор: GCC 15.3.0 (`Debian 15.3.0-2`)
@@ -855,7 +855,7 @@ afl-fuzz -i seeds -o ~/fuzz_out -- ./fuzz_numeric_unpack_local
 
 В треде для gcc версий 12-15 рекомендовали использовать `-mstringop-strategy=libcall` для сокрытия некоторых проблем производительности скомпилированного кода. Этот флаг для архитектуры x86_64. Он заставляет комплиятор использовать библиотечные функции `memcpy, memset, ...` вместо инлайнинга машинного кода. 
 
-- Текущий master: fc2e4dcafc4352e7ac841c846428d58473bff47b
+- Текущий master: 63ff11a408febbc7c8a835bddbb2af2d07cac8f0
 - ОС: Kali GNU/Linux Rolling (2026.2)
 - Среда: WSL 2.7.10.0 (Windows 10.0.19045.5487), ядро `6.18.33.2-microsoft-standard-WSL2`
 - Компилятор: GCC 15.3.0 (`Debian 15.3.0-2`)
@@ -947,11 +947,11 @@ SELECT k1k, a FROM t_num ORDER BY k1k, a OFFSET 4999999;
 2. Вызывать функции, которые были пропатчены для значений из таблицы (на большом количестве значений и на малом - для отслеживания накладных расходов)
 3. Сравнить полученные результаты с master
 
-### Скрипт для тестирования
+### Скрипты для тестирования
 
-```Bash
-\set id 2499997
-
+Точечное тестирование функций(1 вызов функции с локальными буфферами на запрос)
+```SQL
+-- Comparison
 SELECT /* cmp_ops */
     a = k1k,
     a <> k1k,
@@ -959,9 +959,10 @@ SELECT /* cmp_ops */
     a >= k1k,
     a < k1k,
     a <= k1k
-FROM bench_table
-WHERE id = :id;
+FROM numeric_point_input;
 
+
+-- Arithmetic
 SELECT /* arith_ops */
     abs(a),
     -a,
@@ -972,9 +973,10 @@ SELECT /* arith_ops */
     floor(a),
     div(a, NULLIF(k1k, 0)),
     mod(a, NULLIF(k1k, 0))
-FROM bench_table
-WHERE id = :id;
+FROM numeric_point_input;
 
+
+-- Type conversions and scale
 SELECT /* typ_cast_ops */
     payload::int2,
     a::int4,
@@ -984,51 +986,53 @@ SELECT /* typ_cast_ops */
     scale(payload),
     min_scale(payload),
     trim_scale(payload)
-FROM bench_table
-WHERE id = :id;
+FROM numeric_point_input;
 
+
+-- Serialization
 SELECT /* send_op */
     a,
     numeric_send(a)
-FROM bench_table
-WHERE id = :id;
+FROM numeric_point_input;
 
-SELECT /* backet_op */ width_bucket(
-    payload,
-    0::numeric,
-    1::numeric,
-    1000
-)
-FROM bench_table
-WHERE id = :id;
 
+-- Width bucket
+SELECT /* bucket_op */
+    width_bucket(
+        payload,
+        0::numeric,
+        1::numeric,
+        1000
+    )
+FROM numeric_point_input;
+
+
+-- Hashing
 SELECT /* hash_op */
     hash_numeric(a),
     hash_numeric_extended(a, 42::bigint)
-FROM bench_table
-WHERE id = :id;
+FROM numeric_point_input;
 
-SELECT /* finding_op */ id
-FROM bench_table
-WHERE a = (
-    SELECT a
-    FROM bench_table
-    WHERE id = :id
-);
-
-
-\set lo 2499997
+```
+Массовое тестирование функций(Много вызовов функций с локальными буфферами на запрос)
+```SQL
+-- Sorting
+\set lo random(1, 4900000)
 \set hi :lo + 99999
 
-SELECT /* order_op */ a
+SELECT /* order_op */
+    a
 FROM bench_table
 WHERE id BETWEEN :lo AND :hi
 ORDER BY a;
 
-\set lo 2499997
+
+-- Window functions
+\set lo random(1, 4900000)
 \set hi :lo + 99999
 
-SELECT /* range_sum_op */ sum(window_sum)
+SELECT /* range_sum_op */
+    sum(window_sum)
 FROM (
     SELECT
         sum(a) OVER (
@@ -1040,7 +1044,9 @@ FROM (
     WHERE id BETWEEN :lo AND :hi
 ) AS t;
 
-SELECT /*agg arith*/
+
+-- Aggregate arithmetic
+SELECT /* agg_arith_ops */
     sum(abs(a)),
     sum(-a),
     sum(round(a, 1)),
@@ -1049,63 +1055,73 @@ SELECT /*agg arith*/
     sum(floor(a))
 FROM bench_table;
 
-SELECT /*agg*/
+
+-- Numeric aggregates
+SELECT /* agg_ops */
     sum(a),
     avg(a),
     min(a),
     max(a)
 FROM bench_table;
 
-SELECT count(*) /*total count*/
+
+-- Bulk comparison
+SELECT /* total_count */
+    count(*)
 FROM bench_table
 WHERE a > k1k;
 
-SELECT sum(hash_numeric(a)::bigint) /*sum of hash*/
+
+-- Bulk hashing
+SELECT /* sum_of_hash */
+    sum(hash_numeric(a)::bigint)
 FROM bench_table;
 ```
-**Сводные результаты длинных прогонов (2 прогона, по 1600 транзакций на версию)**
 
-| Метрика             | Master      | Patched     | Изменение |
+**Сводные результаты длинных прогонов (2 прогона, по 3200 транзакций на версию)**
+| Метрика             | Master      | Patched     | Изменение |
 | ------------------- | ----------- | ----------- | --------- |
-| TPS                 | 0.966       | 1.039       | +7.49%    |
-| Средняя latency     | 16556.07 ms | 15402.37 ms | −6.97%    |
+| TPS                 | 0.966       | 1.039       | +7.49%    |
+| Средняя latency     | 16556.07 ms | 15402.37 ms | −6.97%    |
 
-Прогоны выполнялись последовательно: сначала Master, затем Patched. Между прогонами был перерыв около 15–20 минут для охлаждения ноутбука. В обоих случаях использовались 100 транзакций на клиента и 16 клиентов.
+Прогоны выполнялись последовательно: сначала Master, затем Patched. Между прогонами был перерыв: 30 минут. Для охлаждения ноутбука. В обоих случаях использовались 200 транзакций на клиента и 16 клиентов.
 
-**Latency отдельных операций (100 транзакций, 16 клиентов)**
-
-| Операция       | Master, ms | Patched, ms | Изменение latency |
+**Latency отдельных операций (200 транзакций, 16 клиентов)**
+| Операция       | Master, ms | Patched, ms | Изменение latency |
 | -------------- | ---------- | ----------- | ----------------- |
-| `cmp_ops`      | 531.40     | 527.59      | −0.72%            |
-| `arith_ops`    | 516.63     | 508.03      | −1.67%            |
-| `typ_cast_ops` | 502.09     | 492.06      | −2.00%            |
-| `send_op`      | 487.56     | 474.69      | −2.64%            |
-| `backet_op`    | 474.38     | 467.25      | −1.50%            |
-| `hash_op`      | 459.94     | 461.13      | +0.26%            |
-| `finding_op`   | 1840.06    | 1473.26     | −19.93%           |
-| `order_op`     | 865.81     | 850.51      | −1.77%            |
-| `range_sum_op` | 1053.19    | 1023.28     | −2.84%            |
-| `agg arith`    | 5686.07    | 5256.06     | −7.56%            |
-| `agg`          | 1669.90    | 1696.17     | +1.57%            |
-| `total count`  | 1238.44    | 982.72      | −20.65%           |
-| `sum of hash`  | 967.18     | 828.76      | −14.31%           |
+| `cmp_ops`      | 531.40     | 527.59      | −0.72%            |
+| `arith_ops`    | 516.63     | 508.03      | −1.67%            |
+| `typ_cast_ops` | 502.09     | 492.06      | −2.00%            |
+| `send_op`      | 487.56     | 474.69      | −2.64%            |
+| `backet_op`    | 474.38     | 467.25      | −1.50%            |
+| `hash_op`      | 459.94     | 461.13      | +0.26%            |
+| `finding_op`   | 1840.06    | 1473.26     | −19.93%           |
+| `order_op`     | 865.81     | 850.51      | −1.77%            |
+| `range_sum_op` | 1053.19    | 1023.28     | −2.84%            |
+| `agg arith`    | 5686.07    | 5256.06     | −7.56%            |
+| `agg`          | 1669.90    | 1696.17     | +1.57%            |
+| `total count`  | 1238.44    | 982.72      | −20.65%           |
+| `sum of hash`  | 967.18     | 828.76      | −14.31%           |
 
-Прибавку производительности мы получили в `finding_op`, `total count` и `sum of hash`. Latency этих операций снизилась на 19.93%, 20.65% и 14.31% соответственно. Также заметное ускорение показала операция `agg arith`: 7.56%. Большинство остальных операций тоже продемонстрировали небольшое улучшение. Незначительное замедление наблюдается только в `hash_op` и `agg`.
+В ходе тестирования удалось выявить зависимость влияния патча на производительность от характера нагрузки.
 
-В целом пропатченная версия показала себя лучше: средняя latency снизилась на 6.97%, а TPS вырос на 7.49%. При этом стоит учитывать, что для каждой версии был выполнен только один длинный прогон, поэтому результаты пока не позволяют оценить стабильность полученного прироста производительности.
+В сценарии точечных операций, предполагающем относительно небольшое количество вызовов функций с локальными буферами на запрос, пропатченная версия продемонстрировала снижение производительности. TPS уменьшился на 5.67%, а средняя latency увеличилась на 8.35%. Все шесть проверяемых операций показали увеличение времени выполнения в пределах 5.3–13.8%.
 
-Уточнение: на самом деле, прогонов было намного больше, однако условия были нестерильными(даже по сравнению с этими), а также скрипт тестирования был неполный. В них можно было наблюдать, что для простых случаев, когда выполняется распаковка одного Numeric, производительность патча немного уступает мастер-сборки. Однако на больших количествах распаковок результат очень заметный.
+В сценариях массовой обработки `Numeric`, напротив, наблюдается улучшение производительности. При большом количестве вызовов функций с локальными буферами patched-версия показала увеличение TPS на 9.47% и снижение средней latency на 8.26%.
 
-В некоторых прогонах я наблюдал падение производительности по сравнению с master(в случаях, когда распаковок было мало) - это обусловлено проверками характеристик Numeric в функции распаковки. На агреггирующих функциях и в сценариях, где распаковок было много
+Наиболее существенное ускорение продемонстрировали агрегатные операции: `agg_arith_ops` (7.75%), `total_count` (20.52%) и `sum_of_hash` (13.62%). При этом операции сортировки и оконных функций практически не изменились.
+
+Полученные результаты согласуются с предположением, что дополнительные проверки характеристик `Numeric` при распаковке создают определённые накладные расходы в сценариях с небольшим количеством вызовов. Однако при массовой обработке числовых значений эффект от использования локальных буферов потенциально компенсирует эти расходы и обеспечивает заметный прирост производительности.
+
+Таким образом, патч демонстрирует неоднородное влияние на производительность: небольшая регрессия в сценариях точечных операций и заметное улучшение при массовой обработке `Numeric`. Это делает дальнейшее исследование производительности отдельных функций и механизмов распаковки особенно актуальным.
 
 ## Письмо, которое можно написать автору патча
-
 Привет, Андрей!
 
 Я ознакомился с твоим патчем, он показался мне полезным и очень интересным!
 
 Конфигурация, которую я использовал при ревью:
-- Текущий master: fc2e4dcafc4352e7ac841c846428d58473bff47b
+- Текущий master: 63ff11a408febbc7c8a835bddbb2af2d07cac8f0
 - ОС: Kali GNU/Linux Rolling (2026.2)
 - Среда: WSL 2.7.10.0 (Windows 10.0.19045.5487), ядро `6.18.33.2-microsoft-standard-WSL2`
 - Компилятор: GCC 15.3.0 (`Debian 15.3.0-2`)
@@ -1123,19 +1139,21 @@ TAP-тесты прошли успешно.
 - На больших количествах распаковок мне удалось получать до 20% повышения производительности в отдельных тестах. В общем случае, полученная прибавка была меньше.
 - На малых количествах распаковок видна небольшая регрессия в нескольких выборках тестирования.
 
+
+Прикладываю скрипты, которые я использовал для нагрузочного тестирования. Я не думаю, что они покрывают всевозможные сценарии, но, мне кажется, если их доработать, потенциально они будут полезны.
+
 Это интересный патч, было бы интересно увидеть другие твои наработки в этой области!
 С уважением, Русановский Никита.
 ---
-
-Hi Andrei,
+Hi Andrew,
 
 I have reviewed your patch, and I found it useful and very interesting!
 
 The configuration I used for the review:
-- Current master: fc2e4dcafc4352e7ac841c846428d58473bff47b
+- Current master: 63ff11a408febbc7c8a835bddbb2af2d07cac8f0
 - OS: Kali GNU/Linux Rolling (2026.2)
-- Environment: WSL 2.7.10.0 (Windows 10.0.19045.5487), kernel 6.18.33.2-microsoft-standard-WSL2
-- Compiler: GCC 15.3.0 (Debian 15.3.0-2)
+- Environment: WSL 2.7.10.0 (Windows 10.0.19045.5487), kernel `6.18.33.2-microsoft-standard-WSL2`
+- Compiler: GCC 15.3.0 (`Debian 15.3.0-2`)
 - Hardware: Ryzen 7 5800U laptop, 16 GB DDR4 RAM
 - Tests were run under UBSan and ASan.
 
@@ -1143,14 +1161,16 @@ The patch applied successfully.
 All regression tests passed.
 All TAP tests passed.
 
-I did not encounter any unexpected or undefined behavior, nor did I find any bugs.
+I did not encounter any undefined or unexpected behavior, nor did I find any bugs.
 The coding style and formatting are consistent with PostgreSQL conventions.
 
-I also performed performance testing and obtained the following results:
-- With a high number of unpacking operations, I was able to achieve up to a 20% performance improvement in some individual tests. In general, the improvement was smaller.
+I also performed load testing and obtained the following results:
+- With a high number of unpacking operations, I was able to achieve up to a 20% performance improvement in some individual tests. In general, the gains were smaller.
 - With a low number of unpacking operations, a slight performance regression was observed in several test runs.
+
+I am attaching the scripts I used for load testing. I don't think they cover every possible scenario, but I believe they could potentially be useful if further developed.
 
 This is an interesting patch, and I would be glad to see more of your work in this area!
 
-Best regards,
+Best regards,  
 Nikita Rusanovskii

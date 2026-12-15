@@ -9,7 +9,7 @@
 Конфигурация, использованная при ревью:
 
 - **Ветка:** PostgreSQL master.
-- **Коммит:** `fc2e4dcafc4352e7ac841c846428d58473bff47b`.
+- **Коммит:** `63ff11a408febbc7c8a835bddbb2af2d07cac8f0`.
 - **ОС:** Kali GNU/Linux Rolling (2026.2).
 - **Среда:** WSL 2.7.10.0, Windows 10.
 - **Компилятор:** GCC 15.3.0.
